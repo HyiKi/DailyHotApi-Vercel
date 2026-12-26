@@ -15,20 +15,21 @@ for (const [name, load] of Object.entries({ "netease-news": netease, ithome, nga
   };
 }
 
-// Bound each warm instance to one validated snapshot and one in-flight request per board.
+// Bound each warm instance to one snapshot and one in-flight request per board/category.
 // A manual refresh must never erase the last usable result on a transient outage.
 export function boardCache(loaders, now = Date.now) {
   const cache = new Map();
   const pending = new Map();
-  return async (key, force) => {
+  return async (name, force, category = '') => {
+    const key = name + ':' + category;
     const saved = cache.get(key);
     if (!force && saved && now() - saved.time < 120000) {
       return { ...saved.value, fromCache: true };
     }
     if (!pending.has(key)) {
-      const request = Promise.resolve().then(() => loaders[key](force)).then(result => {
+      const request = Promise.resolve().then(() => loaders[name](force, category)).then(result => {
         const value = {
-          name: key, updateTime: new Date(now()).toISOString(), fromCache: false,
+          name, updateTime: new Date(now()).toISOString(), fromCache: false,
           ...result, total: result.data.length,
         };
         cache.set(key, { value, time: now() });
@@ -52,14 +53,26 @@ export async function handle(request) {
   const name = pathname.replace(/^\/|\/$/g, "");
   const otherCategory = name === "baidu" && (searchParams.get("type") || "realtime") !== "realtime";
   if (!Object.hasOwn(sources, name) || otherCategory || !["GET", "HEAD"].includes(request.method)) {
-    return original.fetch(request);
+    const response = await original.fetch(request);
+    // A transient failure in a legacy provider must not leave a broken card on first load.
+    if (response.status < 500 || request.method !== "GET" || !searchParams.has("cache")) return response;
+    const retry = new URL(request.url);
+    retry.searchParams.set("cache", "false");
+    await response.body?.cancel();
+    await new Promise(resolve => setTimeout(resolve, 250));
+    return original.fetch(new Request(retry, { headers: request.headers, signal: request.signal }));
   }
   const headers = {
     "Access-Control-Allow-Origin": config.ALLOWED_DOMAIN,
     "Cache-Control": "no-store",
   };
   try {
-    const board = await getBoard(name, searchParams.get("cache") === "false");
+    const isGame = name === "genshin" || name === "starrail";
+    const category = isGame ? searchParams.get("type") || "1" : "";
+    if (isGame && !["1", "2", "3"].includes(category)) {
+      return Response.json({ code: 400, message: "不支持的榜单分类" }, { status: 400, headers });
+    }
+    const board = await getBoard(name, searchParams.get("cache") === "false", category);
     const limit = Number(searchParams.get("limit"));
     const data = Number.isSafeInteger(limit) && limit > 0 ? board.data.slice(0, limit) : board.data;
     const result = { ...board, total: data.length, data };

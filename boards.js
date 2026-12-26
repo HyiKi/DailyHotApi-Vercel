@@ -145,7 +145,41 @@ async function archivedWeibo() {
   }
 }
 
+// Both official endpoints publish the same article IDs. Keep each game and category separate.
+export async function gameNews(game, category, loadText = read) {
+  const [id, section, title, home] = game === "genshin"
+    ? [2, "ys", "原神", 28]
+    : [6, "sr", "崩坏：星穹铁道", 53];
+  const path = "/painter/wapi/getNewsList?client_type=4&gids=" + id + "&page_size=20&type=" + category;
+  for (const host of ["bbs-api-static.miyoushe.com", "bbs-api.miyoushe.com"]) {
+    try {
+      const payload = JSON.parse(await loadText("https://" + host + path, 4000));
+      const items = (payload.data?.list || []).flatMap(({ post, user }) => {
+        if (!/^\d+$/.test(post?.post_id)) return [];
+        return [{
+          id: post.post_id, title: post.subject, desc: post.content, author: user?.nickname,
+          cover: post.cover || post.images?.[0], timestamp: Number(post.created_at) * 1000 || null,
+          hot: post.view_status,
+          url: "https://www.miyoushe.com/" + section + "/article/" + post.post_id,
+          mobileUrl: "https://m.miyoushe.com/" + section + "/#/article/" + post.post_id,
+        }];
+      });
+      return {
+        title, type: "最新动态", source: host,
+        link: "https://www.miyoushe.com/" + section + "/home/" + home,
+        params: { type: { name: "榜单分类", type: { 1: "公告", 2: "活动", 3: "资讯" } } },
+        data: cleanItems(items),
+      };
+    } catch (error) {
+      if (host === "bbs-api.miyoushe.com") throw error;
+    }
+  }
+}
+
+
 export const boards = {
+  genshin: (_, type) => gameNews("genshin", type),
+  starrail: (_, type) => gameNews("starrail", type),
   weibo: async () => {
     const info = { title: "微博", type: "热搜榜", link: "https://s.weibo.com/top/summary/" };
     try {

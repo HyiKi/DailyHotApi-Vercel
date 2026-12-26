@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { weibo, weiboArchive, baidu, zhihu, jianshu, cleanItems } from "./boards.js";
+import { weibo, weiboArchive, gameNews, baidu, zhihu, jianshu, cleanItems } from "./boards.js";
 import { boardCache, handle } from "./index.js";
 
 test("Baidu unwraps nested groups, prefers data.cards and reads the home page fallback", () => {
@@ -68,4 +68,27 @@ test("Existing route registry still contains all active and disabled providers",
   assert.ok(result.routes.some(r => r.path === "/zhihu"));
   assert.ok(result.routes.some(r => r.path === "/zhihu-daily"));
   assert.ok(result.routes.some(r => r.name === "52pojie" && !r.path));
+});
+
+test("A timeout on the static news endpoint falls back without changing game or category", async () => {
+  const hosts = [];
+  const load = async url => {
+    hosts.push(new URL(url).hostname);
+    assert.equal(new URL(url).searchParams.get("gids"), "2");
+    assert.equal(new URL(url).searchParams.get("type"), "3");
+    if (hosts.length === 1) throw new Error("timeout");
+    return JSON.stringify({ data: { list: [{ post: { post_id: "123", subject: "资讯" } }] } });
+  };
+  const result = await gameNews("genshin", "3", load);
+  assert.deepEqual(hosts, ["bbs-api-static.miyoushe.com", "bbs-api.miyoushe.com"]);
+  assert.equal(result.data[0].url, "https://www.miyoushe.com/ys/article/123");
+  assert.equal(result.data[0].mobileUrl, "https://m.miyoushe.com/ys/#/article/123");
+});
+
+test("Announcements and events do not share a cache entry", async () => {
+  const get = boardCache({ news: (_, type) => ({ data: [{ id: type }] }) });
+  assert.equal((await get("news", false, "1")).data[0].id, "1");
+  assert.equal((await get("news", false, "2")).data[0].id, "2");
+  assert.equal((await get("news", false, "1")).fromCache, true);
+  assert.equal((await handle(new Request("http://localhost/starrail?type=unrecognized"))).status, 400);
 });
